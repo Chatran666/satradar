@@ -20,6 +20,8 @@
     servCelular: false, servObs: false, servPuerto: 8770, actUrl: '',
     avisoCartel: true, mostrarGuia: true, fotosDias: 30, fotosDespejadas: false,
     colorLetra: 'verdeclaro', ubicAuto: true, magManual: false, magHasta: 3.0, magDesde: -9, estrellasDesde: -9,
+    aviones: true, avRadio: 60, avNombres: true, avAdsbLol: true, avAdsbFi: true, avOpensky: true, avLocal: false,
+    avUrlLocal: 'http://127.0.0.1:8080/data/aircraft.json',
     streamFormato: 'horizontal', streamLista: true, streamReloj: true, streamNombres: true, streamLetra: 120,
   };
   let aj = { ...DEFECTO };
@@ -163,12 +165,14 @@
   }
   async function cargarClima() {
     if (!window.api || !window.api.clima || !aj.nubesOn || aj.nubes !== 'auto') { actualizarInfoNubes(); return; }
+    const antes = clima && clima.fecha;
     try {
       clima = await window.api.clima(+aj.lat, +aj.lon);
     } catch (e) {
       clima = { horas: [], error: String(e) };
     }
-    if (aj.nubes === 'auto' && aj.nubesOn) enviarConfig();
+    // Solo se recalculan los pases si llegó un pronóstico nuevo
+    if (aj.nubes === 'auto' && aj.nubesOn && clima.fecha !== antes) enviarConfig();
     actualizarInfoNubes();
     actualizarInfoDatos();
   }
@@ -456,6 +460,7 @@
     if (aj.estrellas && noche) dibujarEstrellas(t);
     if (aj.planetas && noche) dibujarPlanetas(t);
     if (aj.radRadar || radioSel) dibujarRadio();
+    if (aj.aviones) dibujarAviones();
     const mostrados = itemsEnRadar();
     for (const it of mostrados) dibujarTrayecto(it, t);
     // Satélites (los visibles arriba de todo)
@@ -638,7 +643,7 @@
     const k = 1 - 2 * L.ilum; // 1 = nueva, -1 = llena
     g.beginPath();
     g.arc(0, 0, r, -Math.PI / 2, Math.PI / 2, false);
-    g.ellipse(0, 0, Math.abs(k) * r, r, 0, Math.PI / 2, -Math.PI / 2, k < 0);
+    g.ellipse(0, 0, Math.abs(k) * r, r, 0, Math.PI / 2, -Math.PI / 2, k > 0);
     g.fill();
     g.restore();
   }
@@ -681,6 +686,7 @@
       lineas.push(`Nubes: ${Math.round(nubesAhora(estado.t)[1])}% (pronóstico)`);
     }
     if (!estado.oscuro) lineas.push('<span class="alerta">Todavía hay demasiada luz de día para ver satélites</span>');
+    if (aj.aviones) lineas.push(lineaAviones());
     const atraso = !tiempo.pausa && tiempo.vel === 1 ? (ahoraSim() - estado.t) / 1000 : 0;
     if (atraso > 2) lineas.push(`<span class="alerta">Radar atrasado ${atraso.toFixed(0)} s: el equipo está muy ocupado</span>`);
     $('hud-arriba').innerHTML = lineas.join('\n');
@@ -702,7 +708,7 @@
     else if (!clima) { est = 'Pendiente'; clase = 'tenue'; }
     else if (clima.error && !clima.fecha) { est = 'Sin datos: ' + clima.error; clase = 'alerta'; }
     else if (clima.fecha && clima.error) { est = `Falló la última vez (${clima.error}). Uso el pronóstico de ${edadTexto(Date.now() - clima.fecha)}`; clase = 'alerta'; }
-    else if (clima.fecha) { est = `Pronóstico de 3 días · ${edadTexto(Date.now() - clima.fecha)}`; clase = 'ok'; }
+    else if (clima.fecha) { est = `Pronóstico de 8 días · ${edadTexto(Date.now() - clima.fecha)}`; clase = 'ok'; }
     else { est = 'Pendiente'; clase = 'tenue'; }
     return `<div class="fuente"><span class="led ${clase}"></span><div><div>Open-Meteo · pronóstico de nubes</div><div class="nota">${esc(est)}</div></div></div>`;
   }
@@ -807,6 +813,15 @@
       html += '<div class="titulo">YA SE DEJARON DE VER</div>';
       for (const it of ter) html += fila(it, `¿Lo viste? ${botonesObs(it)}`, '');
     }
+    const avs = aj.aviones ? avionesEnCielo().sort((a, b) => a.dist - b.dist).slice(0, 10) : [];
+    if (avs.length) {
+      html += `<div class="titulo">AVIONES CERCA (${avionesEnCielo().length})</div>`;
+      for (const a of avs) {
+        html += `<div class="fila${seleccionAvion === a.hex ? ' sel' : ''}" data-hex="${esc(a.hex)}">
+          <span class="punto avion">✈</span><span class="nombre">${esc(nombreAvion(a))}</span><span class="der">${milesM(a.altM)} m</span>
+          <span class="sub">${esc(modeloAvion(a))}${modeloAvion(a) ? ' · ' : ''}al ${puntoCardinal(a.az)} · elev ${fmtGrado(a.el)} · a ${Math.round(a.dist)} km</span></div>`;
+      }
+    }
     if (!html) html = `<div class="vacio">${estado.oscuro ? 'No hay satélites visibles en este momento.' : 'Es de día: los satélites se ven después del atardecer y antes del amanecer.'}<br>Mirá la pestaña Próximos.</div>`;
     cont.innerHTML = html;
     actualizarDetalle();
@@ -814,6 +829,7 @@
 
   function actualizarDetalle() {
     const d = $('detalle');
+    if (seleccionAvion) return detalleAvion(d);
     const it = estado && seleccion != null ? estado.items.find((i) => i.id === seleccion) : null;
     if (!it) { d.hidden = true; return; }
     d.hidden = false;
@@ -949,6 +965,13 @@
     }
     return { c: mejor.c, n, vistos, usable: true };
   }
+  // Lo que se le sumó al límite del tipo de cielo en el momento (aprendido o elegido a mano)
+  function correccionAplicada() {
+    const c = cieloElegido();
+    if (aj.magManual) return +aj.magHasta + 0.5 - c.nelm;
+    const a = ajusteAprendido();
+    return aj.usarAprendido && a.usable ? a.c : 0;
+  }
   const claveObs = (id, ini) => id + ':' + Math.round(ini / 300000);
   function registrarObs(it, visto) {
     const pv = it.pts ? paseVisibleDe(it) : it;
@@ -956,10 +979,13 @@
     const k = claveObs(it.id, ini);
     const mag = it.pts ? Math.min(...it.pts.filter((q) => q.v && q.m != null).map((q) => q.m), it.mag) : it.mag;
     const lista = (aj.observaciones || []).filter((o) => o.k !== k);
-    lista.push({ k, id: it.id, nombre: it.nombre, t: ini, mag: Math.round(mag * 10) / 10, lim: Math.round((estado ? estado.limite : 4) * 10) / 10, visto });
+    // El límite se guarda "base" (sin lo aprendido ni el número elegido a mano), si no el ajuste se corre solo
+    const lim = (estado ? estado.limite : 4) - correccionAplicada();
+    const antes = ajusteAprendido().c;
+    lista.push({ k, id: it.id, nombre: it.nombre, t: ini, mag: Math.round(mag * 10) / 10, lim: Math.round(lim * 10) / 10, visto });
     aj.observaciones = lista.slice(-300);
     guardarAjustes();
-    enviarConfig();
+    if (ajusteAprendido().c !== antes || ajusteAprendido().n === 5) enviarConfig();
     actualizarObsUI();
     actualizarListaAhora();
   }
@@ -1343,7 +1369,9 @@
     if (!r.nueva) { est.textContent = `Tenés la última versión (${r.actual}).`; return; }
     est.textContent = `Hay una versión nueva: ${r.ultima}.`;
     const b = $('aviso-act');
-    b.innerHTML = `<b>SatRadar ${esc(r.ultima)} disponible.</b> ${esc(r.notas || '')} <button id="act-instalar">Instalar ahora</button> <button id="act-luego">Más tarde</button>`;
+    const notas = String(r.notas || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    b.innerHTML = `<b>SatRadar ${esc(r.ultima)} disponible.</b> <button id="act-instalar">Instalar ahora</button> <button id="act-luego">Más tarde</button>` +
+      (notas.length ? `<ul class="act-notas">${notas.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '');
     b.hidden = false;
     $('act-luego').onclick = () => (b.hidden = true);
     $('act-instalar').onclick = async () => {
@@ -1503,19 +1531,185 @@
     if (c && fotosLista) abrirVisor(fotosLista[+c.dataset.i]);
   });
 
+  // ---------- Aviones en tiempo real ----------
+  let avionesDatos = null; // { fecha, aviones, fuentes } de la última consulta
+  let avionesError = null;
+  let seleccionAvion = null;
+  let pidiendoAviones = false;
+  const rutasAvion = new Map();
+  async function pedirAviones() {
+    if (!aj.aviones || !window.api || !window.api.aviones || pidiendoAviones || !enVivo()) return;
+    if (document.hidden) return;
+    pidiendoAviones = true;
+    try {
+      const r = await window.api.aviones(+aj.lat, +aj.lon, +aj.avRadio);
+      if (r && r.error) avionesError = r.error;
+      else if (r) { avionesDatos = r; avionesError = null; }
+    } catch (e) {
+      avionesError = String(e.message || e);
+    }
+    pidiendoAviones = false;
+    actualizarInfoAviones();
+  }
+  // Posición del avión ahora, siguiendo su rumbo y velocidad desde el último dato
+  function avionAhora(a, ahora) {
+    const dt = Math.max(0, Math.min(60, (ahora - a.t) / 1000));
+    let lat = a.lat, lon = a.lon, h = (a.altM || 0) / 1000;
+    if (a.velKmh && a.rumbo != null) {
+      const km = (a.velKmh * dt) / 3600, r = (a.rumbo * Math.PI) / 180;
+      lat += (km * Math.cos(r)) / 111.32;
+      lon += (km * Math.sin(r)) / (111.32 * Math.max(0.1, Math.cos((lat * Math.PI) / 180)));
+    }
+    if (a.vsMs) h = Math.max(0, h + (a.vsMs * dt) / 1000);
+    return { lat, lon, h };
+  }
+  // Azimut, elevación y distancia desde tu ubicación (Tierra esférica, alcanza para menos de 300 km)
+  function azElDe(lat, lon, hKm) {
+    const R = 6371, d2r = Math.PI / 180;
+    const f0 = +aj.lat * d2r, l0 = +aj.lon * d2r, f = lat * d2r, l = lon * d2r;
+    const o = [(R + 0.02) * Math.cos(f0) * Math.cos(l0), (R + 0.02) * Math.cos(f0) * Math.sin(l0), (R + 0.02) * Math.sin(f0)];
+    const p = [(R + hKm) * Math.cos(f) * Math.cos(l), (R + hKm) * Math.cos(f) * Math.sin(l), (R + hKm) * Math.sin(f)];
+    const d = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+    const E = -Math.sin(l0) * d[0] + Math.cos(l0) * d[1];
+    const N = -Math.sin(f0) * Math.cos(l0) * d[0] - Math.sin(f0) * Math.sin(l0) * d[1] + Math.cos(f0) * d[2];
+    const U = Math.cos(f0) * Math.cos(l0) * d[0] + Math.cos(f0) * Math.sin(l0) * d[1] + Math.sin(f0) * d[2];
+    return { az: ((Math.atan2(E, N) / d2r) + 360) % 360, el: Math.atan2(U, Math.hypot(E, N)) / d2r, dist: Math.hypot(E, N, U) };
+  }
+  let cacheCielo = { t: 0, lista: [] };
+  function avionesEnCielo() {
+    if (!aj.aviones || !avionesDatos || !enVivo()) return [];
+    const ahora = Date.now();
+    if (ahora - cacheCielo.t < 200 && cacheCielo.datos === avionesDatos) return cacheCielo.lista;
+    const lista = [];
+    for (const a of avionesDatos.aviones || []) {
+      if (ahora - a.t > 90000) continue;
+      const p = avionAhora(a, ahora);
+      const ae = azElDe(p.lat, p.lon, p.h);
+      if (ae.el < 0) continue;
+      // Hacia dónde apunta en la pantalla: su posición dentro de 20 s
+      const q = avionAhora(a, ahora + 20000);
+      const ae2 = azElDe(q.lat, q.lon, q.h);
+      lista.push({ ...a, az: ae.az, el: ae.el, dist: ae.dist, altM: p.h * 1000, az2: ae2.az, el2: Math.max(0, ae2.el), viejo: ahora - a.t > 30000 });
+    }
+    cacheCielo = { t: ahora, datos: avionesDatos, lista };
+    return lista;
+  }
+  const milesM = (m) => (m == null ? '—' : Math.round(m / 100) * 100).toLocaleString('es-AR');
+  const nombreAvion = (a) => a.vuelo || a.reg || a.hex.toUpperCase();
+  const modeloAvion = (a) => {
+    const d = a.desc ? a.desc.toLowerCase().replace(/(^|\s)\S/g, (x) => x.toUpperCase()) : '';
+    return d || a.tipo || '';
+  };
+  const COLOR_AVION = '#5ab4ff';
+  function dibujarAviones() {
+    const lista = avionesEnCielo();
+    if (!lista.length) return;
+    const f = ft();
+    const color = aj.rojo ? '#b0281a' : COLOR_AVION;
+    const ocupados = []; // nombres ya escritos (no se pisan entre sí)
+    for (const a of [...lista].sort((p, q) => (q.hex === seleccionAvion) - (p.hex === seleccionAvion) || p.dist - q.dist)) {
+      const [x, y] = proyectar(a.az, a.el);
+      const [x2, y2] = proyectar(a.az2, a.el2);
+      const ang = Math.hypot(x2 - x, y2 - y) > 0.5 ? Math.atan2(y2 - y, x2 - x) + Math.PI / 2 : 0;
+      const sel = seleccionAvion === a.hex;
+      const s = 6.5 * Math.max(1, f * 0.85);
+      g.save();
+      g.translate(x, y); g.rotate(ang);
+      g.globalAlpha = a.viejo ? 0.45 : 0.95;
+      g.fillStyle = color;
+      // Silueta de avión apuntando hacia adelante
+      g.beginPath();
+      g.moveTo(0, -s); g.lineTo(s * 0.16, -s * 0.55); g.lineTo(s * 0.16, -s * 0.2); g.lineTo(s, s * 0.25); g.lineTo(s, s * 0.42);
+      g.lineTo(s * 0.16, s * 0.18); g.lineTo(s * 0.14, s * 0.68); g.lineTo(s * 0.42, s * 0.9); g.lineTo(s * 0.42, s);
+      g.lineTo(0, s * 0.86); g.lineTo(-s * 0.42, s); g.lineTo(-s * 0.42, s * 0.9); g.lineTo(-s * 0.14, s * 0.68); g.lineTo(-s * 0.16, s * 0.18);
+      g.lineTo(-s, s * 0.42); g.lineTo(-s, s * 0.25); g.lineTo(-s * 0.16, -s * 0.2); g.lineTo(-s * 0.16, -s * 0.55);
+      g.closePath(); g.fill();
+      g.restore();
+      if (sel) {
+        g.strokeStyle = color; g.lineWidth = 1.5 * gt(); g.globalAlpha = 1;
+        g.beginPath(); g.arc(x, y, s + 6, 0, Math.PI * 2); g.stroke();
+      }
+      if (aj.avNombres || sel) {
+        g.font = `${10.5 * f}px "Segoe UI", sans-serif`;
+        g.textAlign = 'left'; g.textBaseline = 'middle';
+        const txt = `${nombreAvion(a)} · ${milesM(a.altM)} m`;
+        const w = g.measureText(txt).width, h = 13 * f;
+        const dx = s + (sel ? 10 : 5);
+        const rect = [x + dx, y - h / 2, x + dx + w, y + h / 2];
+        if (sel || !ocupados.some((o) => rect[0] < o[2] && rect[2] > o[0] && rect[1] < o[3] && rect[3] > o[1])) {
+          ocupados.push(rect);
+          g.globalAlpha = a.viejo ? 0.5 : 0.85;
+          g.fillStyle = color;
+          g.fillText(txt, rect[0], y);
+        }
+      }
+      g.globalAlpha = 1;
+    }
+  }
+  function lineaAviones() {
+    if (!enVivo()) return '<span class="celeste">Aviones: solo en vivo (tocá AHORA)</span>';
+    if (!avionesDatos) return `<span class="celeste">Aviones: ${avionesError ? 'sin conexión (' + esc(avionesError) + ')' : 'buscando…'}</span>`;
+    const n = avionesEnCielo().length;
+    const ok = (avionesDatos.fuentes || []).filter((x) => x.activa && x.ok).map((x) => x.nombre.replace(/ \(.*\)$/, '').replace('Receptor propio', 'tu receptor'));
+    return `<span class="celeste">Aviones a menos de ${aj.avRadio} km: ${n}${ok.length ? ' · ' + esc(ok.join(' + ')) : ' · sin datos'}</span>`;
+  }
+  function actualizarInfoAviones() {
+    const el = $('av-fuentes');
+    if (!el) return;
+    if (!avionesDatos) { el.innerHTML = avionesError ? `<p class="nota">Sin conexión: ${esc(avionesError)}</p>` : ''; return; }
+    el.innerHTML = (avionesDatos.fuentes || []).map((f) => {
+      let est, clase;
+      if (!f.activa) { est = f.id === 'local' ? 'Apagado' : 'Desactivada'; clase = 'tenue'; }
+      else if (f.respaldo && f.enEspera && !f.fecha) { est = 'En espera: se usa solo si las otras fallan'; clase = 'tenue'; }
+      else if (f.error) { est = 'Falla: ' + f.error; clase = 'alerta'; }
+      else if (f.ok) { est = `${f.cantidad} aviones cerca · ${edadTexto(Date.now() - f.fecha)}`; clase = 'ok'; }
+      else { est = 'Pendiente'; clase = 'tenue'; }
+      return `<div class="fuente"><span class="led ${clase}"></span><div><div>${esc(f.nombre)}</div><div class="nota">${esc(est)}</div></div></div>`;
+    }).join('');
+  }
+  function detalleAvion(d) {
+    const a = avionesEnCielo().find((x) => x.hex === seleccionAvion);
+    if (!a) { d.hidden = true; return; }
+    d.hidden = false;
+    const r = a.vuelo ? rutasAvion.get(a.vuelo) : null;
+    if (a.vuelo && r === undefined && window.api && window.api.rutaAvion) {
+      rutasAvion.set(a.vuelo, 'buscando');
+      window.api.rutaAvion(a.vuelo).then((x) => { rutasAvion.set(a.vuelo, x || null); actualizarDetalle(); }).catch(() => rutasAvion.delete(a.vuelo));
+    }
+    const lugar = (x) => x ? `${x.ciudad}${x.iata ? ' (' + x.iata + ')' : ''}` : '?';
+    const rutaTxt = r === 'buscando' ? 'Buscando la ruta…' : r && (r.origen || r.destino) ? `Ruta habitual: ${lugar(r.origen)} → ${lugar(r.destino)}` : a.vuelo ? 'Ruta desconocida' : '';
+    const sube = a.vsMs == null || Math.abs(a.vsMs) < 1 ? 'en crucero' : a.vsMs > 0 ? `subiendo (${Math.round(a.vsMs * 60).toLocaleString('es-AR')} m/min)` : `bajando (${Math.round(-a.vsMs * 60).toLocaleString('es-AR')} m/min)`;
+    d.innerHTML = `<button class="cerrar" title="Cerrar">✕</button><div class="n">✈ ${esc(nombreAvion(a))}</div>
+      ${r && r !== 'buscando' && r.aerolinea ? esc(r.aerolinea) + '<br>' : ''}${rutaTxt ? esc(rutaTxt) + '<br>' : ''}
+      ${modeloAvion(a) ? esc(modeloAvion(a)) + (a.reg ? ' · ' + esc(a.reg) : '') + '<br>' : a.reg ? 'Matrícula ' + esc(a.reg) + '<br>' : ''}
+      Altura ${milesM(a.altM)} m · ${sube}<br>
+      Velocidad ${a.velKmh ? Math.round(a.velKmh).toLocaleString('es-AR') + ' km/h' : '—'}${a.rumbo != null ? ' · rumbo al ' + puntoCardinal(a.rumbo) : ''}<br>
+      Azimut ${fmtGrado(a.az)} ${puntoCardinal(a.az)} · Elevación ${fmtGrado(a.el)} · a ${Math.round(a.dist)} km<br>
+      ${a.emergencia ? '<span class="alerta">Emergencia: ' + esc(a.emergencia) + '</span><br>' : ''}
+      <span class="tenue">Datos: ${esc((a.fuentes || []).map((x) => ({ adsblol: 'adsb.lol', adsbfi: 'adsb.fi', opensky: 'OpenSky', local: 'tu receptor' }[x] || x)).join(' + '))} · hace ${Math.max(0, Math.round((Date.now() - a.t) / 1000))} s · código ${esc(a.hex.toUpperCase())}</span>`;
+    d.querySelector('.cerrar').onclick = () => { seleccionAvion = null; actualizarListaAhora(); dibujar(); };
+  }
+
   // ---------- Interacción ----------
   canvas.addEventListener('click', (e) => {
     if (!estado) return;
     const r = canvas.getBoundingClientRect();
     const mx = e.clientX - r.left, my = e.clientY - r.top;
     let mejor = null, dmin = 16;
-    for (const it of estado.items) {
+    for (const it of itemsEnRadar()) {
       const [x, y] = proyectar(it.az, it.el);
       const d = Math.hypot(x - mx, y - my);
       if (d < dmin) { dmin = d; mejor = it; }
     }
-    seleccion = mejor ? mejor.id : null;
-    if (mejor) mostrarTab('ahora');
+    let avion = null;
+    for (const a of avionesEnCielo()) {
+      const [x, y] = proyectar(a.az, a.el);
+      const d = Math.hypot(x - mx, y - my);
+      if (d < dmin) { dmin = d; avion = a; }
+    }
+    seleccion = avion ? null : mejor ? mejor.id : null;
+    seleccionAvion = avion ? avion.hex : null;
+    if (mejor || avion) mostrarTab('ahora');
     dibujar();
     actualizarListaAhora();
   });
@@ -1523,7 +1717,8 @@
   $('lista-ahora').addEventListener('click', (e) => {
     const f = e.target.closest('.fila');
     if (!f) return;
-    seleccion = +f.dataset.id;
+    if (f.dataset.hex) { seleccionAvion = f.dataset.hex; seleccion = null; }
+    else { seleccion = +f.dataset.id; seleccionAvion = null; }
     dibujar();
     actualizarListaAhora();
   });
@@ -1679,6 +1874,11 @@
     $('stream-nombres').checked = aj.streamNombres;
     $('stream-letra').value = aj.streamLetra;
     $('prox-sin-starlink').checked = aj.proxSinStarlink;
+    $('aj-aviones').checked = aj.aviones;
+    $('aj-av-radio').value = String(aj.avRadio);
+    $('aj-av-nombres').checked = aj.avNombres;
+    $('aj-av-lol').checked = aj.avAdsbLol; $('aj-av-fi').checked = aj.avAdsbFi; $('aj-av-sky').checked = aj.avOpensky;
+    $('aj-av-local').checked = aj.avLocal; $('aj-av-url').value = aj.avUrlLocal; $('aj-av-url').disabled = !aj.avLocal;
     const c = cieloElegido();
     const e = c.est;
     $('aj-cielo-info').textContent =
@@ -1837,6 +2037,15 @@
   $('stream-nombres').onchange = (e) => { cambio('streamNombres', Boolean, false)(e); aplicarServidor(); };
   $('stream-letra').oninput = (e) => { cambio('streamLetra', Number, false)(e); aplicarServidor(); };
   $('aj-actualizar').onclick = () => cargarDatos(true);
+  const cambioAv = (campo, conv) => (e) => { cambio(campo, conv, false)(e); avionesDatos = null; pedirAviones(); };
+  $('aj-aviones').onchange = cambioAv('aviones', Boolean);
+  $('aj-av-radio').onchange = cambioAv('avRadio', Number);
+  $('aj-av-nombres').onchange = cambio('avNombres', Boolean, false);
+  $('aj-av-lol').onchange = cambioAv('avAdsbLol', Boolean);
+  $('aj-av-fi').onchange = cambioAv('avAdsbFi', Boolean);
+  $('aj-av-sky').onchange = cambioAv('avOpensky', Boolean);
+  $('aj-av-local').onchange = cambioAv('avLocal', Boolean);
+  $('aj-av-url').onchange = cambioAv('avUrlLocal', (v) => String(v).trim());
   $('prox-sin-starlink').onchange = (e) => { aj.proxSinStarlink = e.target.checked; guardarAjustes(); actualizarProximos(); };
 
   // ---------- Cuenta Space-Track ----------
@@ -1911,6 +2120,8 @@
       clima: async (lat, lon) => (await fetch(`/api/clima?lat=${lat}&lon=${lon}`)).json(),
       cuentaEstado: async () => null,
       fotos: async (lat, lon, dias) => (await fetch(`/api/fotos?lat=${lat}&lon=${lon}&dias=${dias}`)).json(),
+      aviones: async (lat, lon, km) => (await fetch(`/api/aviones?lat=${lat}&lon=${lon}&km=${km}`)).json(),
+      rutaAvion: async (v) => (await fetch(`/api/ruta?vuelo=${encodeURIComponent(v)}`)).json(),
     };
   }
 
@@ -1948,6 +2159,8 @@
     setTimeout(() => buscarActualizacion(true), 8000);
     actualizarObsUI();
     setInterval(tic, 250);
+    setInterval(pedirAviones, 5000);
+    setTimeout(pedirAviones, 1500);
     cargarDatos(false);
     tic();
   }

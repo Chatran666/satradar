@@ -40,7 +40,7 @@ jobs:
           npx electron-packager . SatRadar --platform=win32 --arch=x64 --electron-version=33.2.1
           --icon=app/icono.ico --out=dist --overwrite --app-version=$VERSION --app-copyright=Mariano
           --win32metadata.CompanyName=Mariano --win32metadata.FileDescription=SatRadar --win32metadata.ProductName=SatRadar
-          --ignore="^/app/datos-prueba" --ignore="^/build" --ignore="^/dist" --ignore="^/\.github"
+          --ignore="^/app/datos-prueba" --ignore="^/docs" --ignore="^/build" --ignore="^/dist" --ignore="^/\.github"
           --ignore="^/node_modules/(electron-builder|app-builder|@electron/packager|dmg|7zip)"
       - name: Instalar NSIS
         if: env.YA_EXISTE != '1'
@@ -53,7 +53,11 @@ jobs:
           & "C:\Program Files (x86)\NSIS\makensis.exe" /V2 "/DVERSION=$env:VERSION" "/DORIGEN=$raiz\dist\SatRadar-win32-x64" "/DSALIDA=$raiz\dist\SatRadar-Setup-$env:VERSION.exe" "/DICONO=$raiz\app\icono.ico" build\instalador.nsi
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $repo = "${{ github.repository }}"
-          @{ version = $env:VERSION; url = "https://github.com/$repo/releases/download/v$env:VERSION/SatRadar-Setup-$env:VERSION.exe"; notas = "" } |
+          # Novedades de esta versión (build/notas.txt, una por línea): se muestran en el aviso de actualización
+          $notas = ""
+          if (Test-Path build\notas.txt) { $notas = ((Get-Content build\notas.txt -Encoding utf8) | Where-Object { $_.Trim() }) -join "`n" }
+          Set-Content -Encoding utf8 dist\notas.md (($notas -split "`n" | ForEach-Object { "- $_" }) -join "`n")
+          @{ version = $env:VERSION; url = "https://github.com/$repo/releases/download/v$env:VERSION/SatRadar-Setup-$env:VERSION.exe"; notas = $notas } |
             ConvertTo-Json | Set-Content -Encoding utf8 dist\latest.json
       - name: Publicar
         if: env.YA_EXISTE != '1'
@@ -62,6 +66,7 @@ jobs:
           tag_name: v${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
           name: SatRadar ${{ env.VERSION }}
+          body_path: dist/notas.md
           files: |
             dist/SatRadar-Setup-${{ env.VERSION }}.exe
             dist/latest.json

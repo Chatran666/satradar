@@ -1,0 +1,6 @@
+Aviones en tiempo real en el radar (en celeste), con vuelo, altura y de dónde viene y a dónde va
+Lista de aviones cerca en la pestaña Ahora
+La Luna se dibuja con su fase correcta
+La ventana arranca maximizada
+Las novedades de cada versión se muestran en este aviso
+Corrección de errores y mejoras

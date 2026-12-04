@@ -26,12 +26,34 @@ function guardarCuenta(c) {
   fs.writeFileSync(archivoCuenta(), buf);
 }
 
+// Corta descargas que se quedan colgadas (sin recibir nada durante 60 s)
+function fetchConEspera(url, op = {}) {
+  const ctl = new AbortController();
+  let to = setTimeout(() => ctl.abort(), 60000);
+  return net.fetch(url, { ...op, signal: ctl.signal }).then((r) => {
+    clearTimeout(to);
+    if (!r.body || !r.body.getReader) return r;
+    const lector = r.body.getReader();
+    const cuerpo = new ReadableStream({
+      async pull(c) {
+        to = setTimeout(() => ctl.abort(), 60000);
+        try {
+          const { done, value } = await lector.read();
+          clearTimeout(to);
+          if (done) c.close(); else c.enqueue(value);
+        } catch (e) { clearTimeout(to); c.error(new Error('la descarga se cortó (sin respuesta)')); }
+      },
+    });
+    return new Response(cuerpo, { status: r.status, statusText: r.statusText, headers: r.headers });
+  }, (e) => { clearTimeout(to); throw e.name === 'AbortError' ? new Error('el servidor no responde') : e; });
+}
+
 let gestor = null;
 function getGestor() {
   if (!gestor) {
     gestor = crearGestor({
       dir: path.join(app.getPath('userData'), 'datos'),
-      fetch: (url, op) => net.fetch(url, op),
+      fetch: fetchConEspera,
       credenciales: leerCuenta,
     });
   }
@@ -112,6 +134,24 @@ ipcMain.handle('fotos:imagen', async (_e, item, lat, lon, km, ancho, alto) => {
   } catch (err) { return { error: err.message }; }
 });
 
+// ---------- Aviones en tiempo real ----------
+const { crearAviones } = require('./aviones');
+const aviones = crearAviones({ fetch: (url, op) => net.fetch(url, op) });
+function opcionesAviones(lat, lon, km) {
+  const a = leerJson(path.join(app.getPath('userData'), 'ajustes.json')) || {};
+  return {
+    lat: +lat, lon: +lon, km: Math.min(250, Math.max(10, +km || 80)),
+    fuentes: { adsblol: a.avAdsbLol !== false, adsbfi: a.avAdsbFi !== false, opensky: a.avOpensky !== false, local: !!a.avLocal },
+    urlLocal: String(a.avUrlLocal || ''),
+  };
+}
+async function obtenerAviones(lat, lon, km) {
+  if (!isFinite(+lat) || !isFinite(+lon)) return { error: 'ubicación inválida' };
+  try { return await aviones.obtener(opcionesAviones(lat, lon, km)); } catch (e) { return { error: e.message }; }
+}
+ipcMain.handle('aviones:obtener', (_e, lat, lon, km) => obtenerAviones(lat, lon, km));
+ipcMain.handle('aviones:ruta', (_e, vuelo) => aviones.ruta(vuelo));
+
 // ---------- Servidor para el celular y OBS ----------
 const { crearServidor } = require('./servidor');
 const servidor = crearServidor({
@@ -120,6 +160,8 @@ const servidor = crearServidor({
   leerAjustes: () => leerJson(path.join(app.getPath('userData'), 'ajustes.json')),
   obtenerClima,
   fotos: () => fotos(),
+  obtenerAviones,
+  rutaAvion: (v) => aviones.ruta(v),
 });
 async function configurarServidor(a) {
   a = a || {};
@@ -135,21 +177,23 @@ ipcMain.handle('servidor:config', async (_e, a) => {
 
 // ---------- Control del SDR por rigctl (SDR++, SDR# con plugin, gqrx) ----------
 let rig = { sock: null, clave: '', listo: false, error: null };
-ipcMain.handle('rig:frecuencia', (_e, host, puerto, hz) => new Promise((resolve) => {
+ipcMain.handle('rig:frecuencia', (_e, host, puerto, hz) => new Promise((resolve0) => {
+  let listo = false;
+  const resolve = (v) => { if (!listo) { listo = true; resolve0(v); } };
   const clave = host + ':' + puerto;
   const enviar = () => {
-    rig.sock.write('F ' + Math.round(hz) + '\n');
-    resolve({ ok: true });
+    try { rig.sock.write('F ' + Math.round(hz) + '\n'); resolve({ ok: true }); }
+    catch (e) { resolve({ ok: false, error: e.message }); }
   };
   if (rig.sock && rig.clave === clave && rig.listo) return enviar();
   if (rig.sock) { try { rig.sock.destroy(); } catch {} }
   rig = { sock: null, clave, listo: false, error: null };
   const s = tcp.createConnection({ host, port: +puerto }, () => { rig.listo = true; enviar(); });
   rig.sock = s;
-  s.setTimeout(3000, () => { s.destroy(); });
+  s.setTimeout(3000, () => { if (!rig.listo) { rig.error = 'El programa SDR no responde'; s.destroy(); } else s.setTimeout(0); });
   s.on('data', () => {});
   s.on('error', (e) => { rig.listo = false; rig.error = e.code === 'ECONNREFUSED' ? 'El programa SDR no acepta conexiones (¿activaste el servidor rigctl?)' : e.message; resolve({ ok: false, error: rig.error }); });
-  s.on('close', () => { rig.listo = false; if (rig.sock === s) rig.sock = null; });
+  s.on('close', () => { rig.listo = false; if (rig.sock === s) rig.sock = null; resolve({ ok: false, error: rig.error || 'El programa SDR no responde' }); });
 }));
 ipcMain.handle('rig:soltar', () => { if (rig.sock) try { rig.sock.destroy(); } catch {} rig.sock = null; return true; });
 
@@ -319,6 +363,12 @@ function crearVentana() {
   });
 }
 
+// Una sola ventana: si se abre de nuevo, se trae al frente la que ya está abierta
+if (!app.requestSingleInstanceLock()) app.quit();
+app.on('second-instance', () => {
+  const w = BrowserWindow.getAllWindows()[0];
+  if (w) { if (w.isMinimized()) w.restore(); w.show(); w.focus(); }
+});
 app.setAppUserModelId('com.mariano.satradar');
 // Permite que suenen los avisos aunque no se haya tocado la ventana
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');

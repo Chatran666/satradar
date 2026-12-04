@@ -53,6 +53,7 @@ function crearGestor({ dir, fetch, credenciales }) {
   const guardarEstado = () => escribir(archivoEstado, estado);
 
   let alBytes = null; // (recibido, total) de la descarga en curso
+  let combinado = null; // última fusión (leer todos los archivos es lento: se rehace solo si cambió algo)
   async function bajarTexto(url, opciones = {}) {
     const r = await fetch(url, { ...opciones, headers: { ...UA, ...(opciones.headers || {}) } });
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -162,10 +163,12 @@ function crearGestor({ dir, fetch, credenciales }) {
     }
     if (aviso && pendientes.length) aviso({ i: pendientes.length, n: pendientes.length, nombre: '', fin: true });
     guardarEstado();
+    combinado = null;
   }
 
   // ----- Fusión: por cada satélite se queda con la órbita más reciente -----
   function combinar() {
+    if (combinado) return combinado;
     const orbitas = new Map();
     const brillantes = [];
     for (const f of FUENTES.filter((x) => x.tipo === 'orbitas')) {
@@ -181,7 +184,7 @@ function crearGestor({ dir, fetch, credenciales }) {
       }
     }
     const fechas = FUENTES.filter((f) => f.tipo === 'orbitas').map((f) => (estado[f.id] || {}).fecha).filter(Boolean);
-    return {
+    combinado = {
       orbitas: [...orbitas.values()],
       brillantes,
       mccants: leer(archivo('mccants')) || {},
@@ -191,6 +194,7 @@ function crearGestor({ dir, fetch, credenciales }) {
       fecha: fechas.length ? Math.max(...fechas) : null,
       fuentes: FUENTES.map((f) => ({ id: f.id, nombre: f.nombre, cuenta: !!f.cuenta, ...(estado[f.id] || {}) })),
     };
+    return combinado;
   }
 
   return { actualizar, combinar };

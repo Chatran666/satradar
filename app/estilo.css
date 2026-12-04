@@ -229,7 +229,7 @@ body.rojo .tx b { color: var(--acento); }
 #srv-qr[hidden] { display: none; }
 #aviso-act {
   position: absolute; top: 10px; left: 50%; transform: translateX(-50%); max-width: 90%;
-  background: rgba(0,0,0,.92); border: 1px solid var(--acento); border-radius: 6px; padding: 8px 12px; font-size: 13px; z-index: 5;
+  background: rgba(0,0,0,.92); border: 1px solid var(--acento); border-radius: 6px; padding: 8px 12px; font-size: 14px; z-index: 5;
 }
 #aviso-act[hidden] { display: none; }
 #aviso-act button { margin-left: 6px; background: var(--boton); color: var(--texto); border: 1px solid var(--linea-fuerte); border-radius: 3px; padding: 3px 8px; cursor: pointer; }
@@ -379,3 +379,10 @@ body.letra-cian:not(.rojo) { --texto: #93efe9; --texto-tenue: #5aa8a3; --acento:
 body.letra-lavanda:not(.rojo) { --texto: #cdbff2; --texto-tenue: #8a7fb0; --acento: #a58cf0; }
 #mag-auto[hidden], #mag-mano[hidden] { display: none; }
 #app.sin-barra:not(.sin-panel) #b-menu-flotante { background: var(--boton); color: var(--acento); }
+
+/* ---------- Aviones ---------- */
+.celeste { color: #5ab4ff; }
+.fila .punto.avion { background: transparent !important; color: #5ab4ff; font-size: 11px; width: auto; height: auto; line-height: 1; }
+body.rojo .celeste, body.rojo .fila .punto.avion { color: #b0281a; }
+#av-fuentes .fuente { margin-top: 4px; }
+#aviso-act .act-notas { margin: 6px 0 0 18px; padding: 0; text-align: left; line-height: 1.5; }

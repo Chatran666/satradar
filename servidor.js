@@ -11,7 +11,7 @@ const TIPOS = {
   '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml',
 };
 
-function crearServidor({ dirApp, obtenerDatos, leerAjustes, obtenerClima, fotos }) {
+function crearServidor({ dirApp, obtenerDatos, leerAjustes, obtenerClima, fotos, obtenerAviones, rutaAvion }) {
   let srv = null;
   let actual = { puerto: 0, red: false };
   let cacheDatos = { firma: '', gz: null };
@@ -47,6 +47,13 @@ function crearServidor({ dirApp, obtenerDatos, leerAjustes, obtenerClima, fotos 
         const lat = parseFloat(url.searchParams.get('lat')), lon = parseFloat(url.searchParams.get('lon'));
         if (isNaN(lat) || isNaN(lon)) return responder(res, 400, 'text/plain', 'lat/lon');
         return responder(res, 200, 'application/json', JSON.stringify(await obtenerClima(lat, lon)));
+      }
+      if (p === '/api/aviones' && obtenerAviones) {
+        const q = url.searchParams;
+        return responder(res, 200, 'application/json', JSON.stringify(await obtenerAviones(parseFloat(q.get('lat')), parseFloat(q.get('lon')), parseFloat(q.get('km')))));
+      }
+      if (p === '/api/ruta' && rutaAvion) {
+        return responder(res, 200, 'application/json', JSON.stringify(await rutaAvion(url.searchParams.get('vuelo') || '')));
       }
       if (p === '/api/fotos' && fotos) {
         const q = url.searchParams;

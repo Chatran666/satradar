@@ -20,6 +20,7 @@ Funciona en Windows 10 y 11.
 - **Amarillo**: el satélite se ve ahora. Lleva su recorrido dibujado.
 - **Rojo**: ya está en el cielo pero todavía no se ve (sigue en la sombra de la Tierra o muy bajo). Solo aparece si se va a hacer visible en ese pase.
 - **Gris**: el pase terminó.
+- **Celeste ✈**: un avión, con su vuelo y altura. Sirve para saber si esa luz que se mueve es un satélite o un avión.
 - Cuando un satélite pasa de rojo a amarillo suena un aviso suave.
 
 Los satélites que no van a llegar a verse no se muestran: de los más de 17.000 que hay en órbita, en el radar solo aparecen los que vale la pena salir a buscar.
@@ -44,6 +45,7 @@ El límite de brillo se puede dejar en automático o elegir a mano. Además, si 
 - Aviso antes de cada pase, con sonido.
 - Planificador de las próximas 7 noches con estrellas según cuántos pases buenos hay y el pronóstico de nubes.
 - Trenes de Starlink recién lanzados.
+- **Aviones en tiempo real** cerca tuyo, con vuelo, modelo, altura, velocidad y ruta habitual. También acepta tu propio receptor ADS-B (dump1090, readsb o tar1090).
 - Ubicación automática con el servicio de Windows (por las redes wifi cercanas).
 
 **Fotos reales de tu casa**
@@ -66,6 +68,7 @@ Todos los datos vienen de fuentes públicas y gratuitas:
 - **Brillo de los satélites**: catálogo de Mike McCants y [GCAT](https://planet4589.org/space/gcat/) de Jonathan McDowell.
 - **Frecuencias de radio**: [SatNOGS](https://db.satnogs.org).
 - **Nubes**: [Open-Meteo](https://open-meteo.com).
+- **Aviones**: [adsb.lol](https://adsb.lol) (datos abiertos, licencia ODbL), [adsb.fi](https://adsb.fi), [OpenSky Network](https://opensky-network.org) y rutas de [adsbdb](https://www.adsbdb.com).
 - **Estrellas**: catálogo Hipparcos, vía [d3-celestial](https://github.com/ofrohn/d3-celestial) (BSD-3).
 - **Imágenes**: contienen datos modificados de Copernicus Sentinel-2 (ESA) y Landsat (USGS/NASA), obtenidos vía [Microsoft Planetary Computer](https://planetarycomputer.microsoft.com).
 - La búsqueda exacta de pases y la idea de las fotos se basan en [Watched](https://github.com/dev-Armaan/satellites), de Armaan Gupta (licencia MIT).
