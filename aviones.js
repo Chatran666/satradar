@@ -97,6 +97,11 @@ function crearAviones({ fetch }) {
     } finally { clearTimeout(to); }
   }
 
+  // PC y celular pueden pedir distancias distintas: se consulta la mayor de los últimos 30 s
+  // y a cada uno se le devuelve solo lo que está dentro de la suya.
+  let pedidos = [];
+  const cerca = (op) => (a) => distanciaKm(op.lat, op.lon, a.lat, a.lon) <= op.km;
+
   async function consultarFuente(f, op) {
     const e = (estado[f.id] = estado[f.id] || {});
     const ahora = Date.now();
@@ -110,10 +115,10 @@ function crearAviones({ fetch }) {
         if (!/^https?:\/\//i.test(op.urlLocal || '')) throw new Error('sin dirección configurada');
         lista = deReadsb(await bajar(op.urlLocal, 4000), ahora);
       } else {
-        const j = await bajar(f.url(op.lat, op.lon, op.km * 1.1), 8000);
+        const km = Math.max(op.km, ...pedidos.filter((q) => distanciaKm(q.lat, q.lon, op.lat, op.lon) < 5).map((q) => q.km));
+        const j = await bajar(f.url(op.lat, op.lon, km * 1.1), 8000);
         lista = f.id === 'opensky' ? deOpensky(j) : deReadsb(j, ahora);
       }
-      lista = lista.filter((a) => distanciaKm(op.lat, op.lon, a.lat, a.lon) <= op.km);
       ultimos[f.id] = lista;
       Object.assign(e, { ok: true, error: null, espera: 0, cantidad: lista.length, fecha: ahora });
       return lista;
@@ -129,6 +134,7 @@ function crearAviones({ fetch }) {
     const clave = [op.lat.toFixed(3), op.lon.toFixed(3), op.km, JSON.stringify(op.fuentes || {}), op.urlLocal || ''].join('|');
     if (cache.clave === clave && Date.now() - cache.fecha < 1500 && cache.res) return cache.res;
     if (enCurso && enCurso.clave === clave) return enCurso.p;
+    pedidos = pedidos.filter((q) => Date.now() - q.t < 30000 && q.clave !== clave).concat({ t: Date.now(), clave, lat: op.lat, lon: op.lon, km: op.km });
     const p = (async () => {
       const activas = FUENTES.filter((f) => (op.fuentes || {})[f.id] !== false && (!f.local || op.urlLocal) && !(f.local && !(op.fuentes || {}).local));
       const principales = activas.filter((f) => !f.respaldo);
@@ -142,7 +148,7 @@ function crearAviones({ fetch }) {
       // Por cada avión, la posición más nueva
       const porHex = new Map();
       activas.forEach((f) => {
-        for (const a of ultimos[f.id] || []) {
+        for (const a of (ultimos[f.id] || []).filter(cerca(op))) {
           const prev = porHex.get(a.hex);
           if (!prev) { porHex.set(a.hex, { ...a, fuentes: [f.id] }); continue; }
           prev.fuentes.push(f.id);
@@ -155,7 +161,7 @@ function crearAviones({ fetch }) {
       const res = {
         fecha: Date.now(),
         aviones: [...porHex.values()].filter((a) => !a.enTierra && Date.now() - a.t < 90000),
-        fuentes: FUENTES.map((f) => ({ id: f.id, nombre: f.nombre, activa: activas.includes(f), respaldo: !!f.respaldo, ...(estado[f.id] || {}) })),
+        fuentes: FUENTES.map((f) => ({ id: f.id, nombre: f.nombre, activa: activas.includes(f), respaldo: !!f.respaldo, ...(estado[f.id] || {}), cantidad: (ultimos[f.id] || []).filter(cerca(op)).length })),
       };
       cache = { clave, fecha: Date.now(), res };
       return res;

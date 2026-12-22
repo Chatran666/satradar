@@ -52,15 +52,16 @@
   const modoObs = params.get('modo') === 'obs';
   let modoWeb = false; // abierto desde el celular (servidor de la PC)
   if (modoObs) document.body.classList.add('obs');
-  const tiempo = { base: Date.now(), real: performance.now(), vel: 1, pausa: false };
+  // Se mide con el reloj del sistema: performance.now() se frena cuando el celular duerme
+  const tiempo = { base: Date.now(), real: Date.now(), vel: 1, pausa: false };
   const tInicial = Date.parse(new URLSearchParams(location.search).get('t') || '');
   if (!isNaN(tInicial)) tiempo.base = tInicial;
   function ahoraSim() {
     if (tiempo.pausa) return tiempo.base;
-    return tiempo.base + (performance.now() - tiempo.real) * tiempo.vel;
+    return tiempo.base + (Date.now() - tiempo.real) * tiempo.vel;
   }
   function fijarTiempo(t) {
-    tiempo.base = t; tiempo.real = performance.now();
+    tiempo.base = t; tiempo.real = Date.now();
     saltoReciente = true;
   }
   function enVivo() {
@@ -923,8 +924,12 @@
   const historialPases = new Map();
   const clavePase = (p) => p.id + ':' + p.ini;
   function recientes(t) {
-    return agrupar(filtrarStarlink([...historialPases.values()].filter((p) => p.ini <= t && p.fin > t - 45 * 60000 && p.fin <= t + 1000)
-      .sort((a, b) => a.ini - b.ini))).slice(-6);
+    // Cada recálculo da el mismo pase con milisegundos de diferencia: queda uno por satélite y horario
+    const unicos = [];
+    for (const p of [...historialPases.values()].filter((p) => p.ini <= t && p.fin > t - 45 * 60000 && p.fin <= t + 1000).sort((a, b) => a.ini - b.ini)) {
+      if (!unicos.some((q) => q.id === p.id && p.ini <= q.fin + 5000)) unicos.push(p);
+    }
+    return agrupar(filtrarStarlink(unicos)).slice(-6);
   }
 
   // ---------- Ficha de un pase (al tocarlo en una lista) ----------
@@ -973,27 +978,42 @@
     return aj.usarAprendido && a.usable ? a.c : 0;
   }
   const claveObs = (id, ini) => id + ':' + Math.round(ini / 300000);
+  const mismaObs = (o, id, ini) => o.id === id && Math.abs(o.t - ini) < 300000;
   function registrarObs(it, visto) {
     const pv = it.pts ? paseVisibleDe(it) : it;
     const ini = pv ? pv.ini : it.ini;
     const k = claveObs(it.id, ini);
     const mag = it.pts ? Math.min(...it.pts.filter((q) => q.v && q.m != null).map((q) => q.m), it.mag) : it.mag;
-    const lista = (aj.observaciones || []).filter((o) => o.k !== k);
+    const lista = (aj.observaciones || []).filter((o) => !mismaObs(o, it.id, ini));
     // El límite se guarda "base" (sin lo aprendido ni el número elegido a mano), si no el ajuste se corre solo
     const lim = (estado ? estado.limite : 4) - correccionAplicada();
     const antes = ajusteAprendido().c;
-    lista.push({ k, id: it.id, nombre: it.nombre, t: ini, mag: Math.round(mag * 10) / 10, lim: Math.round(lim * 10) / 10, visto });
+    const nueva = { k, id: it.id, nombre: it.nombre, t: ini, mag: Math.round(mag * 10) / 10, lim: Math.round(lim * 10) / 10, visto };
+    lista.push(nueva);
     aj.observaciones = lista.slice(-300);
+    if (window.api && window.api.mandarObs) window.api.mandarObs([nueva]); // celular: la guarda la PC
     guardarAjustes();
     if (ajusteAprendido().c !== antes || ajusteAprendido().n === 5) enviarConfig();
     actualizarObsUI();
     actualizarListaAhora();
   }
+  // Marcas hechas en el celular, que llegan por el servidor de la PC
+  let ajustesListos = false, obsEnEspera = [];
+  function recibirObsCelular(nuevas) {
+    if (!ajustesListos) { obsEnEspera.push(...nuevas); return; } // todavía no se leyeron los ajustes
+    let lista = aj.observaciones || [];
+    const antes = ajusteAprendido().c;
+    for (const n of nuevas) lista = lista.filter((o) => !mismaObs(o, n.id, n.t)).concat(n);
+    aj.observaciones = lista.sort((a, b) => a.t - b.t).slice(-300);
+    guardarAjustes();
+    if (ajusteAprendido().c !== antes || ajusteAprendido().n === 5) enviarConfig();
+    actualizarObsUI(); actualizarListaAhora(); actualizarListaLateral(); actualizarProximos();
+  }
+  if (window.api && window.api.alObsCelular) window.api.alObsCelular(recibirObsCelular);
   function obsDe(it) {
     const pv = it.pts ? paseVisibleDe(it) : it;
     if (!pv) return null;
-    const k = claveObs(it.id, pv.ini);
-    return (aj.observaciones || []).find((o) => o.k === k) || null;
+    return (aj.observaciones || []).find((o) => mismaObs(o, it.id, pv.ini)) || null;
   }
   function botonesObs(it) {
     const o = obsDe(it);
@@ -1027,7 +1047,7 @@
   }, true);
 
   // ---------- Aviso antes de cada pase ----------
-  const avisados = new Set();
+  const avisados = new Map(); // satélite -> comienzo del último pase avisado
   let ocultarAviso = null;
   function revisarAvisos() {
     if (!aj.avisoMin || !proximos || !estado || tiempo.pausa || tiempo.vel !== 1 || saltoReciente) return;
@@ -1036,9 +1056,8 @@
     for (const p of agrupar(filtrarStarlink(proximos.lista))) {
       const falta = p.ini - t;
       if (falta > lim || falta < -20000) continue;
-      const clave = p.id + ':' + p.ini;
-      if (avisados.has(clave)) continue;
-      avisados.add(clave);
+      if (Math.abs(p.ini - (avisados.get(p.id) || 0)) < 120000) continue;
+      avisados.set(p.id, p.ini);
       if (falta < lim - 90000) continue; // ya estaba dentro de la ventana al abrir la app o saltar el tiempo
       avisar(p, falta);
     }
@@ -1435,7 +1454,8 @@
     fotosCargando = true;
     $('fotos-estado').textContent = 'Buscando fotos de tu ubicación en los archivos de la ESA y la NASA…';
     $('lista-fotos').innerHTML = '';
-    const r = await window.api.fotos(+aj.lat, +aj.lon, +aj.fotosDias);
+    let r;
+    try { r = await window.api.fotos(+aj.lat, +aj.lon, +aj.fotosDias); } catch (e) { r = { error: 'se cortó la conexión con la PC' }; }
     fotosCargando = false;
     if (r.error) { $('fotos-estado').textContent = 'No se pudieron buscar las fotos: ' + r.error + '. Revisá la conexión a internet.'; return; }
     fotosLista = r.lista || [];
@@ -1918,6 +1938,7 @@
     if (!(lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180)) return;
     const sel = $('aj-ciudad').value;
     const c = Cielo.CIUDADES.find(([n]) => n === sel);
+    aj.ubicAuto = false; // la elegida a mano manda: no se pisa al volver a abrir
     cambiarUbicacion(lat, lon, c && Math.abs(c[1] - lat) < 0.01 && Math.abs(c[2] - lon) < 0.01 ? sel : 'Ubicación personalizada');
   };
 
@@ -1933,6 +1954,7 @@
     let r;
     try { r = await window.api.ubicacion(); } catch (e) { r = { ok: false, motivo: 'error' }; }
     btn.disabled = false;
+    if (!manual && !aj.ubicAuto) return; // se eligió una a mano mientras tanto
     if (r && r.ok) {
       const lat = Math.round(r.lat * 100000) / 100000, lon = Math.round(r.lon * 100000) / 100000;
       const d = distKm(+aj.lat, +aj.lon, lat, lon) * 1000;
@@ -2022,7 +2044,7 @@
   $('rad-radar').onchange = cambio('radRadar', Boolean, false);
   $('rad-rig-on').onchange = (e) => { cambio('rigOn', Boolean, false)(e); if (!aj.rigOn && window.api && window.api.rigSoltar) window.api.rigSoltar(); };
   $('rad-host').onchange = cambio('rigHost', (v) => String(v).trim() || '127.0.0.1', false);
-  $('rad-puerto').onchange = cambio('rigPuerto', (v) => +v || 4532, false);
+  $('rad-puerto').onchange = cambio('rigPuerto', (v) => Math.min(65535, Math.max(1, Math.round(+v) || 4532)), false);
   $('srv-celular').onchange = (e) => { cambio('servCelular', Boolean, false)(e); aplicarServidor(); };
   $('srv-obs').onchange = (e) => { cambio('servObs', Boolean, false)(e); aplicarServidor(); };
   $('srv-puerto').onchange = (e) => { cambio('servPuerto', (v) => Math.min(65535, Math.max(1024, +v || 8770)), false)(e); aplicarServidor(); };
@@ -2099,6 +2121,23 @@
     } catch { return; }
     modoWeb = true;
     document.body.classList.add('web');
+    const DE_CADA_PANTALLA = ['textoRadar', 'textoHud', 'textoLista', 'grosorCuadricula', 'grosorTrayectos', 'panelOculto', 'barraOculta', 'brillo'];
+    let propios = {}, base = null;
+    // Marcas "Lo vi / No" que todavía no llegaron a la PC (si está apagada, se reintenta)
+    const leerCola = () => { try { return JSON.parse(localStorage.getItem('satradar-marcas') || '[]'); } catch { return []; } };
+    const guardarCola = (l) => { try { localStorage.setItem('satradar-marcas', JSON.stringify(l.slice(-300))); } catch {} };
+    let mandando = false;
+    const mandarCola = async () => {
+      const l = leerCola();
+      if (!l.length || mandando) return;
+      mandando = true;
+      try {
+        const r = await fetch('/api/observaciones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(l) });
+        if (r.ok) guardarCola(leerCola().slice(l.length));
+      } catch {}
+      mandando = false;
+    };
+    if (!modoObs) setInterval(mandarCola, 30000);
     let cache = null, cuando = 0;
     const datos = async () => {
       if (!cache || Date.now() - cuando > 10 * 60000) { cache = await (await fetch('/api/datos')).json(); cuando = Date.now(); }
@@ -2108,15 +2147,44 @@
       copiaDatos: datos,
       obtenerDatos: datos,
       leerAjustes: async () => {
-        let srv = {}, loc = {};
+        let srv = {};
         try { srv = await (await fetch('/api/ajustes')).json(); } catch {}
-        if (!modoObs) try { loc = JSON.parse(localStorage.getItem('satradar-celular-2') || 'null') || { panelOculto: true, barraOculta: false }; } catch {}
+        if (modoObs) return srv;
         // Tamaños y paneles son de cada pantalla: el celular no hereda los de la PC
-        for (const k of ['lat', 'lon', 'ciudad']) delete loc[k];
-        if (!modoObs) for (const k of ['textoRadar', 'textoHud', 'textoLista', 'grosorCuadricula', 'grosorTrayectos', 'panelOculto', 'barraOculta', 'brillo']) delete srv[k];
-        return { ...srv, ...loc, observaciones: (loc.observaciones || srv.observaciones || []) };
+        for (const k of DE_CADA_PANTALLA) delete srv[k];
+        try { propios = JSON.parse(localStorage.getItem('satradar-celular-3') || 'null'); } catch {}
+        if (!propios) {
+          propios = { panelOculto: true, barraOculta: false };
+          // Hasta la 2.5.0 se guardaba una copia de todo: se rescatan los tamaños y las marcas
+          try {
+            const v = JSON.parse(localStorage.getItem('satradar-celular-2') || 'null');
+            if (v) {
+              for (const k of DE_CADA_PANTALLA) if (v[k] !== undefined) propios[k] = v[k];
+              const enPc = srv.observaciones || [];
+              guardarCola(leerCola().concat((v.observaciones || []).filter((o) => !enPc.some((x) => mismaObs(x, o.id, o.t)))));
+            }
+            localStorage.setItem('satradar-celular-3', JSON.stringify(propios));
+            localStorage.removeItem('satradar-celular-2');
+          } catch {}
+        }
+        let obs = srv.observaciones || [];
+        for (const n of leerCola()) obs = obs.filter((o) => !mismaObs(o, n.id, n.t)).concat(n);
+        mandarCola();
+        return { ...srv, ...propios, observaciones: obs };
       },
-      guardarAjustes: async (a) => { if (!modoObs) try { localStorage.setItem('satradar-celular-2', JSON.stringify(a)); } catch {} },
+      // Punto de partida para saber qué se cambió en este celular
+      fijarBase: (a) => { base = JSON.parse(JSON.stringify(a)); },
+      // Solo se guarda lo que se cambió en el celular: lo demás sigue a la PC
+      guardarAjustes: async (a) => {
+        if (modoObs || !base) return;
+        for (const k of Object.keys(a)) {
+          if (['observaciones', 'lat', 'lon', 'ciudad', 'ubicAuto'].includes(k) || JSON.stringify(a[k]) === JSON.stringify(base[k])) continue;
+          propios[k] = a[k];
+        }
+        base = JSON.parse(JSON.stringify(a));
+        try { localStorage.setItem('satradar-celular-3', JSON.stringify(propios)); } catch {}
+      },
+      mandarObs: (l) => { guardarCola(leerCola().concat(l)); mandarCola(); },
       clima: async (lat, lon) => (await fetch(`/api/clima?lat=${lat}&lon=${lon}`)).json(),
       cuentaEstado: async () => null,
       fotos: async (lat, lon, dias) => (await fetch(`/api/fotos?lat=${lat}&lon=${lon}&dias=${dias}`)).json(),
@@ -2137,6 +2205,7 @@
     if (aj.nubes === 'despejado') { aj.nubes = 'auto'; aj.nubesOn = false; }
     // 2.4: el verde claro pasa a ser el color de letra por defecto
     if (!guardados.colorLetraElegido) aj.colorLetra = 'verdeclaro';
+    if (window.api && window.api.fijarBase) window.api.fijarBase(aj);
     llenarSelects();
     window.addEventListener('resize', redimensionar);
     redimensionar();
@@ -2154,6 +2223,8 @@
       redimensionar();
     }
     aplicarServidor();
+    ajustesListos = true;
+    if (obsEnEspera.length) recibirObsCelular(obsEnEspera.splice(0));
     if (aj.ubicAuto && !modoWeb) setTimeout(() => detectarUbicacion(false), 3000);
     if (window.api && window.api.version) window.api.version().then((v) => ($('act-version').textContent = 'Versión instalada: ' + v));
     setTimeout(() => buscarActualizacion(true), 8000);

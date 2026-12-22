@@ -81,6 +81,43 @@ function leerJson(f) {
   try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; }
 }
 
+// Ajustes y marcas, con copia de respaldo por si el archivo se daña (corte de luz, disco)
+const archivoAjustes = () => path.join(app.getPath('userData'), 'ajustes.json');
+const respaldoAjustes = () => path.join(app.getPath('userData'), 'ajustes.anterior.json');
+let relojRespaldo = null;
+const esObjeto = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+function leerAjustesPc() {
+  const f = archivoAjustes();
+  const a = leerJson(f);
+  if (esObjeto(a)) return a;
+  if (!fs.existsSync(f)) return null;
+  try { fs.copyFileSync(f, path.join(app.getPath('userData'), 'ajustes.danado.json')); } catch {}
+  const b = leerJson(respaldoAjustes());
+  if (!esObjeto(b)) return null;
+  try { escribirJson(f, b); } catch {}
+  return b;
+}
+function respaldarAjustes() {
+  const a = leerJson(archivoAjustes());
+  if (esObjeto(a)) try { escribirJson(respaldoAjustes(), a); } catch {}
+}
+function guardarAjustesPc(a) {
+  if (!esObjeto(a)) return false;
+  escribirJson(archivoAjustes(), a);
+  clearTimeout(relojRespaldo);
+  relojRespaldo = setTimeout(respaldarAjustes, 10000); // cuando el archivo ya quedó firme en el disco
+  return true;
+}
+// Clave del celular: va en el QR, se crea una sola vez
+function claveCelular() {
+  const f = path.join(app.getPath('userData'), 'clave-celular.txt');
+  try { const c = fs.readFileSync(f, 'utf8').trim(); if (/^[a-z0-9]{10}$/.test(c)) return c; } catch {}
+  const letras = 'abcdefghjkmnpqrstuvwxyz23456789'; // sin las que se confunden
+  const c = Array.from({ length: 10 }, () => letras[require('crypto').randomInt(letras.length)]).join('');
+  try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, c); } catch {}
+  return c;
+}
+
 ipcMain.handle('datos:obtener', (e, forzar) => obtenerDatos(!!forzar, e.sender));
 ipcMain.handle('datos:copia', () => getGestor().combinar());
 
@@ -138,7 +175,7 @@ ipcMain.handle('fotos:imagen', async (_e, item, lat, lon, km, ancho, alto) => {
 const { crearAviones } = require('./aviones');
 const aviones = crearAviones({ fetch: (url, op) => net.fetch(url, op) });
 function opcionesAviones(lat, lon, km) {
-  const a = leerJson(path.join(app.getPath('userData'), 'ajustes.json')) || {};
+  const a = leerAjustesPc() || {};
   return {
     lat: +lat, lon: +lon, km: Math.min(250, Math.max(10, +km || 80)),
     fuentes: { adsblol: a.avAdsbLol !== false, adsbfi: a.avAdsbFi !== false, opensky: a.avOpensky !== false, local: !!a.avLocal },
@@ -157,11 +194,19 @@ const { crearServidor } = require('./servidor');
 const servidor = crearServidor({
   dirApp: path.join(__dirname, 'app'),
   obtenerDatos: () => getGestor().combinar(),
-  leerAjustes: () => leerJson(path.join(app.getPath('userData'), 'ajustes.json')),
+  leerAjustes: () => leerAjustesPc(),
   obtenerClima,
   fotos: () => fotos(),
   obtenerAviones,
   rutaAvion: (v) => aviones.ruta(v),
+  clave: claveCelular(),
+  // Las marcas las guarda la ventana, que es la que tiene los ajustes en memoria
+  recibirObs: (l) => {
+    const w = BrowserWindow.getAllWindows()[0];
+    if (!w || w.webContents.isLoading()) return false;
+    w.webContents.send('obs:celular', l);
+    return true;
+  },
 });
 async function configurarServidor(a) {
   a = a || {};
@@ -188,7 +233,9 @@ ipcMain.handle('rig:frecuencia', (_e, host, puerto, hz) => new Promise((resolve0
   if (rig.sock && rig.clave === clave && rig.listo) return enviar();
   if (rig.sock) { try { rig.sock.destroy(); } catch {} }
   rig = { sock: null, clave, listo: false, error: null };
-  const s = tcp.createConnection({ host, port: +puerto }, () => { rig.listo = true; enviar(); });
+  let s;
+  try { s = tcp.createConnection({ host, port: +puerto }, () => { rig.listo = true; enviar(); }); }
+  catch (e) { return resolve({ ok: false, error: 'puerto o dirección inválidos' }); }
   rig.sock = s;
   s.setTimeout(3000, () => { if (!rig.listo) { rig.error = 'El programa SDR no responde'; s.destroy(); } else s.setTimeout(0); });
   s.on('data', () => {});
@@ -329,11 +376,8 @@ ipcMain.handle('cuenta:guardar', (_e, c) => {
   return true;
 });
 ipcMain.handle('cuenta:borrar', () => { try { fs.unlinkSync(archivoCuenta()); } catch {} return true; });
-ipcMain.handle('ajustes:leer', () => leerJson(path.join(app.getPath('userData'), 'ajustes.json')));
-ipcMain.handle('ajustes:guardar', (_e, a) => {
-  escribirJson(path.join(app.getPath('userData'), 'ajustes.json'), a);
-  return true;
-});
+ipcMain.handle('ajustes:leer', () => leerAjustesPc());
+ipcMain.handle('ajustes:guardar', (_e, a) => guardarAjustesPc(a));
 
 function crearVentana() {
   Menu.setApplicationMenu(null);
@@ -385,6 +429,7 @@ app.whenReady().then(() => {
     } catch {}
   }
   crearVentana();
-  configurarServidor(leerJson(path.join(app.getPath('userData'), 'ajustes.json')));
+  configurarServidor(leerAjustesPc());
+  respaldarAjustes();
 });
 app.on('window-all-closed', () => app.quit());

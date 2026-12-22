@@ -13,6 +13,9 @@ Unicode true
 !ifndef ICONO
   !define ICONO "..\app\icono.ico"
 !endif
+!ifndef LISTA
+  !define LISTA "..\dist\desinstalar.nsh"
+!endif
 !define CLAVE "Software\Microsoft\Windows\CurrentVersion\Uninstall\SatRadar"
 
 Name "SatRadar ${VERSION}"
@@ -34,6 +37,7 @@ VIAddVersionKey "LegalCopyright" "Mariano"
 !define MUI_UNICON "${ICONO}"
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE CarpetaPropia
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\SatRadar.exe"
@@ -42,6 +46,18 @@ VIAddVersionKey "LegalCopyright" "Mariano"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Spanish"
+
+; Siempre en una carpeta propia: si se elige una que ya existe (por ejemplo Documentos), se le agrega \SatRadar
+Function CarpetaPropia
+  IfFileExists "$INSTDIR\SatRadar.exe" listo
+  StrCpy $0 $INSTDIR 1 -1
+  StrCmp $0 "\" 0 +2
+    StrCpy $INSTDIR $INSTDIR -1
+  StrCpy $0 $INSTDIR 9 -9
+  StrCmp $0 "\SatRadar" listo
+  StrCpy $INSTDIR "$INSTDIR\SatRadar"
+  listo:
+FunctionEnd
 
 Section "SatRadar" Principal
   ; Si está abierta (por ejemplo al actualizar), se cierra
@@ -71,7 +87,10 @@ Section "Uninstall"
   Sleep 800
   Delete "$DESKTOP\SatRadar.lnk"
   Delete "$SMPROGRAMS\SatRadar.lnk"
-  RMDir /r "$INSTDIR"
+  ; Solo lo que puso el instalador (lista creada por build/lista-archivos.js), nunca la carpeta entera
+  !include "${LISTA}"
+  Delete "$INSTDIR\Desinstalar SatRadar.exe"
+  RMDir "$INSTDIR"
   DeleteRegKey HKCU "${CLAVE}"
   DeleteRegKey HKCU "Software\SatRadar"
   ; Los ajustes y datos guardados (AppData\Roaming\SatRadar) se conservan

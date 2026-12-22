@@ -50,7 +50,9 @@ jobs:
         shell: pwsh
         run: |
           $raiz = (Get-Location).Path
-          & "C:\Program Files (x86)\NSIS\makensis.exe" /V2 "/DVERSION=$env:VERSION" "/DORIGEN=$raiz\dist\SatRadar-win32-x64" "/DSALIDA=$raiz\dist\SatRadar-Setup-$env:VERSION.exe" "/DICONO=$raiz\app\icono.ico" build\instalador.nsi
+          node build\lista-archivos.js dist\SatRadar-win32-x64 dist\desinstalar.nsh
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "C:\Program Files (x86)\NSIS\makensis.exe" /V2 "/DVERSION=$env:VERSION" "/DLISTA=$raiz\dist\desinstalar.nsh" "/DORIGEN=$raiz\dist\SatRadar-win32-x64" "/DSALIDA=$raiz\dist\SatRadar-Setup-$env:VERSION.exe" "/DICONO=$raiz\app\icono.ico" build\instalador.nsi
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $repo = "${{ github.repository }}"
           # Novedades de esta versión (build/notas.txt, una por línea): se muestran en el aviso de actualización
@@ -59,6 +61,20 @@ jobs:
           Set-Content -Encoding utf8 dist\notas.md (($notas -split "`n" | ForEach-Object { "- $_" }) -join "`n")
           @{ version = $env:VERSION; url = "https://github.com/$repo/releases/download/v$env:VERSION/SatRadar-Setup-$env:VERSION.exe"; notas = $notas } |
             ConvertTo-Json | Set-Content -Encoding utf8 dist\latest.json
+      - name: Probar instalar y desinstalar sin borrar archivos ajenos
+        if: env.YA_EXISTE != '1'
+        shell: pwsh
+        run: |
+          $d = "$env:RUNNER_TEMP\prueba"
+          New-Item -ItemType Directory "$d\resources" -Force | Out-Null
+          Set-Content "$d\ajeno.txt" "hola"
+          Start-Process -Wait "dist\SatRadar-Setup-$env:VERSION.exe" -ArgumentList "/S", "/D=$d"
+          if (!(Test-Path "$d\SatRadar.exe")) { throw "no se instaló" }
+          Start-Process -Wait "$d\Desinstalar SatRadar.exe" -ArgumentList "/S", "_?=$d"
+          Remove-Item "$d\Desinstalar SatRadar.exe" -ErrorAction SilentlyContinue
+          $queda = @(Get-ChildItem $d -Recurse -Name)
+          Write-Host "Queda: $queda"
+          if ($queda.Count -ne 1 -or $queda[0] -ne "ajeno.txt") { throw "el desinstalador dejó o borró de más" }
       - name: Publicar
         if: env.YA_EXISTE != '1'
         uses: softprops/action-gh-release@v2

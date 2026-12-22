@@ -1,6 +1,7 @@
-Aviones en tiempo real en el radar (en celeste), con vuelo, altura y de dónde viene y a dónde va
-Lista de aviones cerca en la pestaña Ahora
-La Luna se dibuja con su fase correcta
-La ventana arranca maximizada
-Las novedades de cada versión se muestran en este aviso
+La Estación Espacial (ISS) y la Tiangong ahora salen a la hora correcta
+En el celular, el radar ya no se atrasa después de bloquear la pantalla
+Las marcas "Lo vi / No" del celular se guardan en la PC
+Si elegís la ubicación a mano, la app la respeta
+Los pases ya no salen repetidos en "Recién pasaron"
+"Ver en el celular" ahora usa una clave: volvé a escanear el código QR una vez
 Corrección de errores y mejoras

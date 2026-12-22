@@ -386,3 +386,5 @@ body.letra-lavanda:not(.rojo) { --texto: #cdbff2; --texto-tenue: #8a7fb0; --acen
 body.rojo .celeste, body.rojo .fila .punto.avion { color: #b0281a; }
 #av-fuentes .fuente { margin-top: 4px; }
 #aviso-act .act-notas { margin: 6px 0 0 18px; padding: 0; text-align: left; line-height: 1.5; }
+/* Las marcas viven en la PC: se borran desde ahí */
+body.web #obs-borrar { display: none; }

@@ -174,15 +174,24 @@ function crearGestor({ dir, fetch, credenciales }) {
     for (const f of FUENTES.filter((x) => x.tipo === 'orbitas')) {
       const lista = leer(archivo(f.id));
       if (!Array.isArray(lista)) continue;
-      for (const o of lista) {
+      for (const [o, tramos] of f.precisa ? agruparTramos(lista) : lista.map((x) => [x, null])) {
         const prev = orbitas.get(o.NORAD_CAT_ID);
         const nueva = Date.parse(o.EPOCH + 'Z');
         // Los datos del operador (SupGP) ganan si no son más viejos que 1 día
         const ganar = !prev || nueva > prev._t || (f.precisa && nueva > prev._t - 86400000);
-        if (ganar) orbitas.set(o.NORAD_CAT_ID, { ...o, _t: nueva, _fuente: f.id });
+        if (ganar) {
+          const n = { ...o, _t: nueva, _fuente: f.id };
+          if (tramos) { n._tramos = tramos; n.OBJECT_NAME = prev ? prev.OBJECT_NAME : o.OBJECT_NAME.replace(/\s*\[Segment \d+\]/i, ''); }
+          orbitas.set(o.NORAD_CAT_ID, n);
+        }
         if (f.id === 'ct-brillantes') brillantes.push(o.NORAD_CAT_ID);
       }
     }
+    // Órbitas abandonadas (por ejemplo, de una cuenta de Space-Track desconectada): con más de
+    // 30 días de atraso respecto de la más nueva ya no sirven para ubicar al satélite.
+    let masNueva = 0;
+    for (const o of orbitas.values()) if (o._t > masNueva && o._t <= Date.now()) masNueva = o._t;
+    for (const [id, o] of orbitas) if (o._t < masNueva - 30 * 86400000) orbitas.delete(id);
     const fechas = FUENTES.filter((f) => f.tipo === 'orbitas').map((f) => (estado[f.id] || {}).fecha).filter(Boolean);
     combinado = {
       orbitas: [...orbitas.values()],
@@ -201,6 +210,23 @@ function crearGestor({ dir, fetch, credenciales }) {
 }
 
 // ----- Utilidades de formato -----
+// La ISS y la Tiangong vienen con muchas órbitas futuras (una por tramo, según las maniobras
+// previstas). Devuelve [órbita vigente ahora, todos sus tramos en orden] por cada satélite.
+function agruparTramos(lista) {
+  const porId = new Map();
+  for (const o of lista) {
+    if (!porId.has(o.NORAD_CAT_ID)) porId.set(o.NORAD_CAT_ID, []);
+    porId.get(o.NORAD_CAT_ID).push(o);
+  }
+  const ahora = Date.now();
+  return [...porId.values()].map((t) => {
+    if (t.length === 1) return [t[0], null];
+    t.sort((a, b) => Date.parse(a.EPOCH + 'Z') - Date.parse(b.EPOCH + 'Z'));
+    const vigente = t.filter((o) => Date.parse(o.EPOCH + 'Z') <= ahora).pop() || t[0];
+    return [vigente, t];
+  });
+}
+
 function normalizarOmm(o) {
   const id = +o.NORAD_CAT_ID;
   if (!id || !o.EPOCH || o.MEAN_MOTION == null) return null;

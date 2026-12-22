@@ -1,5 +1,6 @@
 // Servidor web local: deja ver la app desde el celular (misma red WiFi)
-// y sirve la vista para OBS. Solo lectura: no permite cambiar nada de la PC.
+// y sirve la vista para OBS. Lo único que puede guardar en la PC son las marcas "Lo vi / No".
+// Desde la red hace falta la clave que viene en el QR; desde esta misma PC (OBS), no.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -11,7 +12,7 @@ const TIPOS = {
   '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml',
 };
 
-function crearServidor({ dirApp, obtenerDatos, leerAjustes, obtenerClima, fotos, obtenerAviones, rutaAvion }) {
+function crearServidor({ dirApp, obtenerDatos, leerAjustes, obtenerClima, fotos, obtenerAviones, rutaAvion, clave, recibirObs }) {
   let srv = null;
   let actual = { puerto: 0, red: false };
   let cacheDatos = { firma: '', gz: null };
@@ -31,10 +32,51 @@ function crearServidor({ dirApp, obtenerDatos, leerAjustes, obtenerClima, fotos,
     res.end(cuerpo);
   }
 
+  function permitido(req, url) {
+    const ip = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    const host = String(req.headers.host || '').replace(/:\d+$/, '');
+    if ((ip === '127.0.0.1' || ip === '::1') && (host === 'localhost' || host === '127.0.0.1')) return true;
+    if (!clave) return false;
+    const galleta = (/(?:^|;\s*)satradar=([\w-]+)/.exec(req.headers.cookie || '') || [])[1];
+    return url.searchParams.get('clave') === clave || galleta === clave;
+  }
+  const PEDIR_CLAVE = `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SatRadar</title>
+<body style="background:#000;color:#b6e3c2;font:18px/1.5 'Segoe UI',Roboto,sans-serif;padding:24px;max-width:480px;margin:auto"><h1 style="font-size:24px">SatRadar</h1>
+<p>Para ver el radar, volvé a escanear el código QR de la PC: <b>Ajustes → Ver en el celular</b>.</p>
+<p>O escribí la clave que aparece al final de la dirección:</p>
+<form action="/" method="get"><input name="clave" autocomplete="off" autocapitalize="none" aria-label="Clave" style="font-size:20px;padding:10px;width:60%;background:#111;color:#fff;border:1px solid #4a7"> <button style="font-size:20px;padding:10px 16px">Entrar</button></form></body></html>`;
+
+  // Marcas del celular: se revisa cada campo antes de pasarlas a la app
+  function leerObs(req) {
+    return new Promise((ok, mal) => {
+      let b = '';
+      req.on('data', (d) => { b += d; if (b.length > 200000) { mal(new Error('muy largo')); req.destroy(); } });
+      req.on('error', mal);
+      req.on('end', () => {
+        try {
+          const num = (v, a, z) => typeof v === 'number' && v >= a && v <= z;
+          const l = JSON.parse(b);
+          ok(l.filter((o) => o && Number.isInteger(o.id) && o.id > 0 && num(o.t, 1.6e12, 4e12) && num(o.mag, -20, 20) && num(o.lim, -20, 20) && typeof o.visto === 'boolean').slice(-300)
+            .map((o) => ({ k: o.id + ':' + Math.round(o.t / 300000), id: o.id, nombre: String(o.nombre || o.id).slice(0, 80), t: o.t, mag: o.mag, lim: o.lim, visto: o.visto })));
+        } catch (e) { mal(e); }
+      });
+    });
+  }
+
   async function manejar(req, res) {
     try {
       const url = new URL(req.url, 'http://x');
       const p = decodeURIComponent(url.pathname);
+      if (!permitido(req, url)) {
+        if (p === '/') return responder(res, 401, 'text/html; charset=utf-8', PEDIR_CLAVE);
+        return responder(res, 401, 'text/plain', 'Falta la clave');
+      }
+      if (req.method === 'POST' && p === '/api/observaciones' && recibirObs && /^application\/json/.test(req.headers['content-type'] || '')) {
+        let l;
+        try { l = await leerObs(req); } catch { return responder(res, 400, 'text/plain', 'datos'); }
+        if (l.length && !recibirObs(l)) return responder(res, 503, 'text/plain', 'La app no está lista');
+        return responder(res, 200, 'application/json', '{"ok":true}');
+      }
       if (req.method !== 'GET') return responder(res, 405, 'text/plain', 'Solo lectura');
       if (p === '/api/ping') return responder(res, 200, 'application/json', '{"satradar":true}');
       if (p === '/api/datos') {
@@ -76,9 +118,11 @@ function crearServidor({ dirApp, obtenerDatos, leerAjustes, obtenerClima, fotos,
       const rel = p === '/' ? 'index.html' : p.replace(/^\/+/, '');
       const f = path.resolve(dirApp, rel);
       if (!f.startsWith(path.resolve(dirApp) + path.sep) || rel.includes('datos-prueba')) return responder(res, 404, 'text/plain', 'No');
+      // La clave queda recordada en el celular para los pedidos siguientes
+      const extra = clave && url.searchParams.get('clave') === clave ? { 'Set-Cookie': `satradar=${clave}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax` } : {};
       fs.readFile(f, (err, buf) => {
         if (err) return responder(res, 404, 'text/plain', 'No encontrado');
-        responder(res, 200, TIPOS[path.extname(f).toLowerCase()] || 'application/octet-stream', buf);
+        responder(res, 200, TIPOS[path.extname(f).toLowerCase()] || 'application/octet-stream', buf, extra);
       });
     } catch (e) {
       responder(res, 500, 'text/plain', 'Error');
@@ -95,13 +139,20 @@ function crearServidor({ dirApp, obtenerDatos, leerAjustes, obtenerClima, fotos,
   }
 
   // red=true: celular (toda la red local). red=false: solo esta PC (OBS)
-  function configurar({ activo, red, puerto }) {
+  // De a un cambio por vez: dos seguidos podían dejar un servidor abierto sin control
+  let turno = Promise.resolve();
+  function configurar(op) {
+    const p = turno.then(() => aplicar(op));
+    turno = p.catch(() => {});
+    return p;
+  }
+  function aplicar({ activo, red, puerto }) {
     return new Promise((resolve) => {
       const quiere = activo ? { puerto: puerto || 8770, red: !!red } : null;
       const igual = srv && quiere && quiere.puerto === actual.puerto && quiere.red === actual.red;
       if (igual) return resolve(estado());
       const arrancar = () => {
-        if (!quiere) { srv = null; return resolve(estado()); }
+        if (!quiere) { srv = null; actual.error = null; return resolve(estado()); }
         srv = http.createServer(manejar);
         srv.on('error', (e) => { actual.error = e.code === 'EADDRINUSE' ? `El puerto ${quiere.puerto} está ocupado` : e.message; srv = null; resolve(estado()); });
         srv.listen(quiere.puerto, quiere.red ? '0.0.0.0' : '127.0.0.1', () => {
@@ -119,8 +170,8 @@ function crearServidor({ dirApp, obtenerDatos, leerAjustes, obtenerClima, fotos,
     const ips = actual.red ? ipsLocales() : [];
     return {
       activo: true, red: actual.red, puerto: actual.puerto,
-      urlCelular: ips.length ? `http://${ips[0]}:${actual.puerto}/` : null,
-      otrasIps: ips.slice(1).map((ip) => `http://${ip}:${actual.puerto}/`),
+      urlCelular: ips.length ? `http://${ips[0]}:${actual.puerto}/?clave=${clave}` : null,
+      otrasIps: ips.slice(1).map((ip) => `http://${ip}:${actual.puerto}/?clave=${clave}`),
       urlObs: `http://localhost:${actual.puerto}/?modo=obs`,
     };
   }

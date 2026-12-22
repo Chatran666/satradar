@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('api', {
   fotoImagen: (item, lat, lon, km, ancho, alto) => ipcRenderer.invoke('fotos:imagen', item, lat, lon, km, ancho, alto),
   ubicacion: () => ipcRenderer.invoke('ubicacion:detectar'),
   abrirAjustesUbicacion: () => ipcRenderer.invoke('ubicacion:abrirAjustes'),
+  alObsCelular: (fn) => ipcRenderer.on('obs:celular', (_e, l) => fn(l)),
   aviones: (lat, lon, km) => ipcRenderer.invoke('aviones:obtener', lat, lon, km),
   rutaAvion: (vuelo) => ipcRenderer.invoke('aviones:ruta', vuelo),
   abrirLocal: (url) => ipcRenderer.invoke('abrir:local', url),

@@ -107,6 +107,17 @@ function limiteActual(solEl, lunaEl, lunaIlum, t) {
   return lim;
 }
 
+// Posición del satélite. Si tiene varios tramos (ISS, Tiangong), usa el que rige en ese momento.
+function propagar(s, date) {
+  let rec = s.rec;
+  if (s.tramos) {
+    const t = date.getTime();
+    rec = s.tramos[0].rec;
+    for (const x of s.tramos) { if (x.t > t) break; rec = x.rec; }
+  }
+  return S.propagate(rec, date);
+}
+
 function look(eci, gmst) {
   const la = S.ecfToLookAngles(obsGd, S.eciToEcf(eci, gmst));
   return { az: la.azimuth * DEG, el: la.elevation * DEG, range: la.rangeSat };
@@ -141,7 +152,7 @@ function contexto(t, sinCache) {
 
 // Evalúa un satélite en un instante. Devuelve null si no se pudo propagar.
 function evaluar(s, c, completo) {
-  const pv = S.propagate(s.rec, c.date);
+  const pv = propagar(s, c.date);
   if (!pv || !pv.position || isNaN(pv.position.x)) return null;
   const r = pv.position;
   const la = look(r, c.gmst);
@@ -197,6 +208,14 @@ function cargar(m) {
       continue;
     }
     if (!rec || rec.error) continue;
+    let tramos = null;
+    if (o._tramos) {
+      tramos = [];
+      for (const x of o._tramos) {
+        try { const r = S.json2satrec(x); if (r && !r.error) tramos.push({ t: Date.parse(x.EPOCH + 'Z'), rec: r }); } catch {}
+      }
+      if (!tramos.length) tramos = null;
+    }
     const n = (o.MEAN_MOTION * 2 * Math.PI) / 86400;
     const a = Math.cbrt(MU / (n * n));
     const perigeo = a * (1 - o.ECCENTRICITY) - RE;
@@ -208,7 +227,7 @@ function cargar(m) {
     // ~20 lanzamientos ≈ el último mes; todavía por debajo de 450 km = subiendo en fila
     const tren = starlink && apogeo < 450 && codigo(o) >= ultimoLanz - 20;
     if (tren) mg = { std: 4.5, src: 'tren' };
-    sats.push({ id, nombre, rec, std: mg.std, src: mg.src, perigeo, starlink, tren, orb: o._fuente || '',
+    sats.push({ id, nombre, rec, tramos, std: mg.std, src: mg.src, perigeo, starlink, tren, orb: o._fuente || '',
       rApo: apogeo + RE, wSat: n });
   }
   elegirCandidatos();
@@ -332,7 +351,7 @@ function obsEciEn(gmst) {
 // Ángulo geocéntrico satélite–observador (rad) y radio del satélite (km)
 function anguloGeo(s, t) {
   const date = new Date(t);
-  const pv = S.propagate(s.rec, date);
+  const pv = propagar(s, date);
   if (!pv || !pv.position || isNaN(pv.position.x)) return null;
   const r = pv.position;
   const o = obsEciEn(S.gstime(date));
@@ -523,7 +542,7 @@ function setRadio(transmisores) {
 
 // Azimut, elevación, distancia y velocidad radial (km/s, + se aleja)
 function radioEval(s, c) {
-  const pv = S.propagate(s.rec, c.date);
+  const pv = propagar(s, c.date);
   if (!pv || !pv.position || isNaN(pv.position.x)) return null;
   const r = pv.position, v = pv.velocity;
   const la = look(r, c.gmst);
@@ -573,7 +592,7 @@ function radioProximos(desde, minEl) {
   const intervalo = [[desde, desde + 3 * 3600000]];
   const geom = (s, t) => {
     const d = new Date(t);
-    const pv = S.propagate(s.rec, d);
+    const pv = propagar(s, d);
     if (!pv || !pv.position || isNaN(pv.position.x)) return { ok: false, el: -90, az: 0 };
     const la = look(pv.position, S.gstime(d));
     return { ok: la.el >= minEl, el: la.el, az: la.az, mag: 0 };
@@ -598,7 +617,7 @@ function posiciones(consultas) {
     // satélite pase por encima: se busca su punto más alto entre 10 min antes y 60 min después.
     const en = (t) => {
       const d = new Date(t);
-      const pv = S.propagate(s.rec, d);
+      const pv = propagar(s, d);
       if (!pv || !pv.position || isNaN(pv.position.x)) return null;
       const la = look(pv.position, S.gstime(d));
       return { t, el: la.el, az: la.az, range: la.range, alt: Math.hypot(pv.position.x, pv.position.y, pv.position.z) - RE };
@@ -623,7 +642,7 @@ function pasesFotos(desde, dias) {
     if (!s) continue;
     const cond = (sat, t) => {
       const d = new Date(t);
-      const pv = S.propagate(sat.rec, d);
+      const pv = propagar(sat, d);
       if (!pv || !pv.position || isNaN(pv.position.x)) return { ok: false, el: -90, az: 0 };
       const g = S.gstime(d);
       const la = look(pv.position, g);
